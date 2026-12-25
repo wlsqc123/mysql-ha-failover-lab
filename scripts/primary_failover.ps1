@@ -1,4 +1,8 @@
-param([ValidateSet('primary','secondary')][string]$Scenario = 'primary')
+param(
+    [ValidateSet('primary','secondary')][string]$Scenario = 'primary',
+    # 0 keeps the original 40-attempt policy.
+    [ValidateRange(0, 170)][int]$RetryBudget = 0
+)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 function Compose {
@@ -30,7 +34,8 @@ if (!$container) { throw 'Target container not found' }
 $policy = & docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' $container
 if ($LASTEXITCODE -ne 0 -or $policy -ne 'no') { throw 'Target automatic restart must be disabled' }
 $runId = $Scenario + '-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
-Compose run -d --name $runId workload python -m workload.runner --run-id $runId --requests 1600 --workers 4 --interval 0.05 --max-attempts 40 --retry-delay 0.5 | Out-Null
+$policyArgs = if ($RetryBudget) { @('--retry-budget', $RetryBudget, '--track-server', 'mysql') } else { @('--max-attempts', 40) }
+Compose run -d --name $runId workload python -m workload.runner --run-id $runId --requests 1600 --workers 4 --interval 0.05 --retry-delay 0.5 @policyArgs | Out-Null
 $directory = Join-Path $PWD "results/$runId"
 $eventPath = Join-Path $directory 'events.jsonl'
 $deadline = [DateTime]::UtcNow.AddSeconds(60)

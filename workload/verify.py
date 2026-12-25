@@ -6,7 +6,7 @@ from pathlib import Path
 from workload.client import connect
 
 
-def verify(directory):
+def verify(directory, host=None, port=None, output='verification.json'):
     directory = Path(directory)
     manifest = json.loads((directory / 'manifest.json').read_text(encoding='utf-8'))
     events = []
@@ -22,7 +22,7 @@ def verify(directory):
     balance_mismatches = 0
     payload_mismatches = 0
     unexpected_grants = 0
-    with connect(admin=True) as conn:
+    with connect(admin=True, host=host, port=port) as conn:
         conn.start_transaction(consistent_snapshot=True, isolation_level='REPEATABLE READ')
         with conn.cursor() as cursor:
             for account in manifest['accounts']:
@@ -66,7 +66,7 @@ def verify(directory):
     report['passed'] = all(report[key] == 0 for key in (
         'unknown_outcome_requests', 'missing_acknowledged_requests', 'missing_confirmed_requests',
         'failed_requests', 'duplicate_grants', 'balance_mismatches', 'payload_mismatches', 'unexpected_grants'))
-    (directory / 'verification.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    (directory / output).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     return report
 
 

@@ -42,3 +42,18 @@ class RetryTests(unittest.TestCase):
         grant.side_effect = mysql.connector.ProgrammingError('access denied', errno=1045)
         self.assertEqual(process_request(self.request, self.events.append, 5, 0), 'FAILED')
         self.assertEqual(grant.call_count, 1)
+
+    @patch('workload.runner.grant_reward')
+    def test_wrapped_disconnect_is_retried(self, grant):
+        # Observed when the primary was killed: the driver hid 2013 behind an unnumbered error.
+        wrapped = mysql.connector.ProgrammingError('Failed processing format-parameters; 2013: Lost connection')
+        wrapped.__cause__ = mysql.connector.InterfaceError(errno=2013)
+        grant.side_effect = [wrapped, 'GRANTED']
+        self.assertEqual(process_request(self.request, self.events.append, 3, 0), 'GRANTED')
+        self.assertEqual(next(e for e in self.events if e['event'] == 'attempt_error')['errno'], 2013)
+
+    @patch('workload.runner.grant_reward')
+    def test_unnumbered_programming_error_not_retried(self, grant):
+        grant.side_effect = mysql.connector.ProgrammingError('bad parameters')
+        self.assertEqual(process_request(self.request, self.events.append, 5, 0), 'FAILED')
+        self.assertEqual(grant.call_count, 1)

@@ -14,14 +14,25 @@ from uuid import uuid4
 
 import mysql.connector
 
-from workload.client import MAX_BIGINT, UnknownOutcome, connect, grant_reward
+from workload.client import MAX_BIGINT, SERVER_ID_SQL, UnknownOutcome, connect, grant_reward
 from workload.verify import verify
 
-RETRYABLE = {1040, 1042, 1047, 1158, 1159, 1160, 1161, 1205, 1213, 1290,
+RETRYABLE = {1040, 1042, 1047, 1158, 1159, 1160, 1161, 1205, 1213, 1290, 1836,
              2002, 2003, 2006, 2013, 2055}
 
 
-def process_request(request, emit, max_attempts=None, retry_delay=0.5, retry_budget=60):
+def driver_errno(error):
+    """Find the real number; the driver can wrap a lost connection in an exception numbered -1."""
+    current = error
+    while current is not None:
+        if (getattr(current, 'errno', None) or -1) > 0 and isinstance(current, mysql.connector.Error):
+            return current.errno
+        current = current.__cause__
+    # Unnumbered OperationalError is how the driver reports an unusable connection.
+    return 2006 if isinstance(error, mysql.connector.OperationalError) else None
+
+
+def process_request(request, emit, max_attempts=None, retry_delay=0.5, retry_budget=60, track_server=None):
     if not math.isfinite(retry_delay) or retry_delay < 0:
         raise ValueError('retry_delay must be finite and nonnegative')
     if max_attempts is not None and (type(max_attempts) is not int or max_attempts < 1):
@@ -41,14 +52,19 @@ def process_request(request, emit, max_attempts=None, retry_delay=0.5, retry_bud
             return terminal('retry_budget_exhausted')
         attempt += 1
         emit({'event': 'attempt', 'request_id': request['request_id'], 'attempt': attempt})
+        server = {'kind': track_server, 'id': None} if track_server else None
+        # Omit server_id when tracking is off so earlier logs keep the same format.
+        served_by = lambda: {'server_id': server['id']} if server else {}
         try:
-            result = grant_reward(**request)
+            result = grant_reward(**request, server=server) if server else grant_reward(**request)
         except (UnknownOutcome, mysql.connector.Error) as error:
             uncertain = uncertain or isinstance(error, UnknownOutcome)
-            retryable = isinstance(error, UnknownOutcome) or error.errno in RETRYABLE
+            errno = driver_errno(error)
+            retryable = isinstance(error, UnknownOutcome) or errno in RETRYABLE
             emit({'event': 'attempt_error', 'request_id': request['request_id'],
                   'attempt': attempt, 'unknown_commit': isinstance(error, UnknownOutcome),
-                  'error': str(error), 'retryable': retryable})
+                  'errno': errno,
+                  'error': str(error), 'retryable': retryable, **served_by()})
             if not retryable:
                 return terminal('non_retryable_error')
             if max_attempts is not None and attempt >= max_attempts:
@@ -68,7 +84,7 @@ def process_request(request, emit, max_attempts=None, retry_delay=0.5, retry_bud
         else:
             # These timestamps observe the function return; they are not server commit times.
             emit({'event': 'commit_ack' if result == 'GRANTED' else 'confirmed_existing',
-                  'request_id': request['request_id'], 'attempt': attempt})
+                  'request_id': request['request_id'], 'attempt': attempt, **served_by()})
             return result
 
 
@@ -118,7 +134,8 @@ def run(args):
         emit = event_emitter(stream)
         def worker(index):
             for request in requests[index::args.workers]:
-                process_request(request, emit, args.max_attempts, args.retry_delay, args.retry_budget)
+                process_request(request, emit, args.max_attempts, args.retry_delay, args.retry_budget,
+                                args.track_server)
                 if args.interval:
                     time.sleep(args.interval)
 
@@ -139,4 +156,5 @@ if __name__ == '__main__':
     parser.add_argument('--retry-delay', type=float, default=0.5)
     parser.add_argument('--interval', type=float, default=0.05)
     parser.add_argument('--run-id')
+    parser.add_argument('--track-server', choices=sorted(SERVER_ID_SQL))
     raise SystemExit(run(parser.parse_args()))

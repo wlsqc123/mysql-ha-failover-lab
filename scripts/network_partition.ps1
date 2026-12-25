@@ -20,6 +20,7 @@ $container = Compose ps -q $target
 $networks = (& docker inspect --format '{{json .NetworkSettings.Networks}}' $container) | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or @($networks.PSObject.Properties).Count -ne 1) { throw 'Require one existing DB network' }
 $network = @($networks.PSObject.Properties)[0].Name
+$address = @($networks.PSObject.Properties)[0].Value.IPAMConfig.IPv4Address
 if (!$network) { throw 'DB network name could not be resolved' }
 $runId = 'partition-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
 Compose run -d --name $runId workload python -m workload.runner --run-id $runId --requests 1600 --workers 4 --interval 0.05 --retry-budget 60 --retry-delay 0.5 | Out-Null
@@ -82,7 +83,7 @@ try {
     throw
 } finally {
     if ($disconnected) {
-        & docker network connect --alias $target $network $container
+        & docker network connect --ip $address --alias $target $network $container
         if ($LASTEXITCODE -ne 0) { throw "Reconnect failed; reconnect $target to $network manually" }
         Record @{event='network_restored'; time_utc=[DateTime]::UtcNow.ToString('o'); target=$target}
     }

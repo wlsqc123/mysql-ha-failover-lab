@@ -1,12 +1,19 @@
 name: mysql-ha-failover-lab
 
+# A stopped container disappears from Docker DNS and lookups then take seconds to fail, which
+# stalls Group Replication. Fixed addresses keep the names resolvable after a node is killed.
+x-hosts: &hosts
+  - "mysql-1:10.213.77.11"
+  - "mysql-2:10.213.77.12"
+  - "mysql-3:10.213.77.13"
+
 x-db: &db
   image: container-registry.oracle.com/mysql/community-server:8.4.0
   restart: "no"
   environment:
     MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Copy .env.example to .env first}
     MYSQL_ROOT_HOST: "%"
-  networks: [lab]
+  extra_hosts: *hosts
   healthcheck:
     test: [CMD-SHELL, 'MYSQL_PWD="$${MYSQL_ROOT_PASSWORD}" mysql --protocol=tcp -h 127.0.0.1 -u root -Nse "SELECT 1"']
     interval: 5s
@@ -34,18 +41,21 @@ services:
     command: [mysqld, --server-id=1, --report-host=mysql-1, --gtid-mode=ON, --enforce-gtid-consistency=ON, --log-bin=binlog, --binlog-format=ROW, --log-replica-updates=ON]
     ports: ["127.0.0.1:3307:3306"]
     volumes: [mysql-1-data:/var/lib/mysql]
+    networks: {lab: {ipv4_address: 10.213.77.11}}
   mysql-2:
     <<: *db
     hostname: mysql-2
     command: [mysqld, --server-id=2, --report-host=mysql-2, --gtid-mode=ON, --enforce-gtid-consistency=ON, --log-bin=binlog, --binlog-format=ROW, --log-replica-updates=ON]
     ports: ["127.0.0.1:3308:3306"]
     volumes: [mysql-2-data:/var/lib/mysql]
+    networks: {lab: {ipv4_address: 10.213.77.12}}
   mysql-3:
     <<: *db
     hostname: mysql-3
     command: [mysqld, --server-id=3, --report-host=mysql-3, --gtid-mode=ON, --enforce-gtid-consistency=ON, --log-bin=binlog, --binlog-format=ROW, --log-replica-updates=ON]
     ports: ["127.0.0.1:3309:3306"]
     volumes: [mysql-3-data:/var/lib/mysql]
+    networks: {lab: {ipv4_address: 10.213.77.13}}
   admin:
     image: container-registry.oracle.com/mysql/community-server:8.4.0
     profiles: [tools]
@@ -65,11 +75,15 @@ services:
       MYSQL_USER: root
       MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD}
       MYSQL_INNODB_CLUSTER_MEMBERS: 3
+    extra_hosts: *hosts
     ports: ["127.0.0.1:6446:6446"]
     networks: [lab]
 
 networks:
   lab:
+    ipam:
+      config:
+        - subnet: 10.213.77.0/24
 volumes:
   mysql-1-data:
   mysql-2-data:
