@@ -1,0 +1,123 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Aurora MySQL failover lab. BILLED BY THE HOUR. Do not create unless credits are confirmed to cover it.
+
+Parameters:
+  VpcId: { Type: "AWS::EC2::VPC::Id" }
+  SubnetA: { Type: "AWS::EC2::Subnet::Id" }
+  SubnetC: { Type: "AWS::EC2::Subnet::Id" }
+  ZoneA: { Type: String, Default: ap-northeast-2a }
+  ZoneC: { Type: String, Default: ap-northeast-2c }
+  EngineVersion: { Type: String, Description: Exact Aurora MySQL 8.4 version offered on the day of the run. }
+  AutoStopAt: { Type: String, AllowedPattern: '\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d', Description: UTC time at which the cluster is stopped. }
+  ClientLifetimeMinutes: { Type: Number, Default: 600, MinValue: 60, MaxValue: 720 }
+  ImageId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+
+Resources:
+  TransferBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "aurora-lab-${AWS::AccountId}"
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      LifecycleConfiguration: { Rules: [{ Id: expire, Status: Enabled, ExpirationInDays: 7 }] }
+
+  ClientGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Lab client. No inbound; managed through SSM.
+      VpcId: !Ref VpcId
+      Tags: [{ Key: project, Value: aurora-failover-lab }]
+  DatabaseGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Lab database. MySQL from the lab client only.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress: [{ IpProtocol: tcp, FromPort: 3306, ToPort: 3306, SourceSecurityGroupId: !Ref ClientGroup, Description: lab client }]
+      Tags: [{ Key: project, Value: aurora-failover-lab }]
+
+  SubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupName: aurora-lab
+      DBSubnetGroupDescription: Aurora failover lab
+      SubnetIds: [!Ref SubnetA, !Ref SubnetC]
+  Cluster:
+    Type: AWS::RDS::DBCluster
+    # The default for clusters is Snapshot, which would keep billing after deletion.
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBClusterIdentifier: aurora-lab
+      Engine: aurora-mysql
+      EngineVersion: !Ref EngineVersion
+      DatabaseName: reward_lab
+      MasterUsername: labadmin
+      ManageMasterUserPassword: true
+      DBSubnetGroupName: !Ref SubnetGroup
+      VpcSecurityGroupIds: [!Ref DatabaseGroup]
+      BackupRetentionPeriod: 1
+      StorageEncrypted: true
+      DeletionProtection: false
+  Instance1:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: aurora-lab-1
+      DBClusterIdentifier: !Ref Cluster
+      Engine: aurora-mysql
+      DBInstanceClass: db.t4g.medium
+      AvailabilityZone: !Ref ZoneA
+      PubliclyAccessible: false
+      AutoMinorVersionUpgrade: false
+  Instance2:
+    Type: AWS::RDS::DBInstance
+    DependsOn: Instance1
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: aurora-lab-2
+      DBClusterIdentifier: !Ref Cluster
+      Engine: aurora-mysql
+      DBInstanceClass: db.t4g.medium
+      AvailabilityZone: !Ref ZoneC
+      PubliclyAccessible: false
+      AutoMinorVersionUpgrade: false
+
+  AutoStop:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: aurora-lab-autostop
+      ScheduleExpression: !Sub "at(${AutoStopAt})"
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:rds:stopDBCluster"
+        RoleArn: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aurora-lab-autostop"
+        Input: '{"DbClusterIdentifier":"aurora-lab"}'
+
+  Client:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: t4g.small
+      IamInstanceProfile: aurora-lab-client
+      # Shutting down from inside deletes the instance, so the timer below ends its cost.
+      InstanceInitiatedShutdownBehavior: terminate
+      MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 2 }
+      NetworkInterfaces: [{ DeviceIndex: "0", SubnetId: !Ref SubnetA, AssociatePublicIpAddress: true, GroupSet: [!Ref ClientGroup] }]
+      BlockDeviceMappings: [{ DeviceName: /dev/xvda, Ebs: { VolumeSize: 8, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true } }]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          shutdown -h +${ClientLifetimeMinutes}
+          dnf install -y docker jq bind-utils
+          systemctl enable --now docker
+      Tags: [{ Key: project, Value: aurora-failover-lab }, { Key: Name, Value: aurora-lab-client }]
+
+Outputs:
+  Endpoint: { Value: !GetAtt Cluster.Endpoint.Address }
+  ReaderEndpoint: { Value: !GetAtt Cluster.ReadEndpoint.Address }
+  SecretArn: { Value: !GetAtt Cluster.MasterUserSecret.SecretArn }
+  ClientId: { Value: !Ref Client }
+  Bucket: { Value: !Ref TransferBucket }
