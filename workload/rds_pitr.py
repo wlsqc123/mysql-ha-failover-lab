@@ -94,6 +94,9 @@ class LocalProvider:
             conn.commit()
         return self.host, self.port
 
+    def wait_available(self, name, emit):
+        pass
+
     def delete(self, name):
         pass
 
@@ -127,16 +130,24 @@ class RdsProvider:
             DBSubnetGroupName=source['DBSubnetGroup']['DBSubnetGroupName'],
             VpcSecurityGroupIds=[g['VpcSecurityGroupId'] for g in source['VpcSecurityGroups']],
             DeletionProtection=False, Tags=TAGS)
+        # The copy can answer queries while RDS still takes its first backup, before 'available'.
+        found = self.wait(name, lambda f: f['DBInstanceStatus'] != 'creating' and 'Endpoint' in f, emit)
+        return found['Endpoint']['Address'], found['Endpoint']['Port']
+
+    def wait_available(self, name, emit):
+        self.wait(name, lambda f: f['DBInstanceStatus'] == 'available', emit)
+
+    def wait(self, name, ready, emit):
         deadline, last = time.monotonic() + self.timeout, None
         while True:
             found = self.describe(name)
             if found['DBInstanceStatus'] != last:
                 last = found['DBInstanceStatus']
                 emit('restore_status', status=last)
-            if last == 'available':
-                return found['Endpoint']['Address'], found['Endpoint']['Port']
             if last in ('failed', 'incompatible-restore', 'incompatible-network') or time.monotonic() > deadline:
                 raise RuntimeError(f'Restore of {name} stopped in status {last}')
+            if ready(found):
+                return found
             time.sleep(self.poll)
 
     def delete(self, name):
@@ -213,9 +224,12 @@ def run(provider, name, before=1000, after=300, accounts_count=10, keep=False, s
             emit('repaired', **fixed)
         final = check(rows(None, None, accounts), {**early, **late}, accounts)
         emit('source_checked', **final)
+        provider.wait_available(name, emit)
+        emit('restored_available')
         report = {'run_id': run_id, 'target': target.isoformat(), 'deleted_grants': deleted,
                   'wait_restorable_seconds': marks.get('restorable', marks['restore_requested']) - marks['incident'],
                   'restore_seconds': marks['restored_query_ok'] - marks['restore_requested'],
+                  'restore_available_seconds': marks['restored_available'] - marks['restore_requested'],
                   'incident_to_repaired_seconds': marks['source_checked'] - marks['incident'],
                   'restored': restored_check, 'source_before_repair': damaged, 'repair': fixed, 'source_after_repair': final,
                   'passed': restored_check['passed'] and final['passed'] and fixed.get('lost') == deleted

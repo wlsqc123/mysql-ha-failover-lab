@@ -38,9 +38,13 @@ class RdsProviderTest(unittest.TestCase):
     def test_restores_privately_in_the_same_network(self):
         source = {'DBInstanceClass': 'db.t4g.micro', 'DBSubnetGroup': {'DBSubnetGroupName': 'g'},
                   'VpcSecurityGroups': [{'VpcSecurityGroupId': 'sg-1'}]}
-        provider, client = self.provider([source, {'DBInstanceStatus': 'creating'},
-                                          {'DBInstanceStatus': 'available', 'Endpoint': {'Address': 'h', 'Port': 3306}}])
+        ready = {'Endpoint': {'Address': 'h', 'Port': 3306}}
+        provider, client = self.provider([source, {'DBInstanceStatus': 'creating'}, {'DBInstanceStatus': 'backing-up', **ready},
+                                          {'DBInstanceStatus': 'backing-up', **ready}, {'DBInstanceStatus': 'available', **ready}])
         self.assertEqual(provider.restore(T, 'pitr-restored-1', mock.Mock()), ('h', 3306))
+        self.assertEqual(client.describe_db_instances.call_count, 3)  # Usable before the first backup ends.
+        provider.wait_available('pitr-restored-1', mock.Mock())
+        self.assertEqual(client.describe_db_instances.call_count, 5)
         sent = client.restore_db_instance_to_point_in_time.call_args.kwargs
         self.assertEqual((sent['RestoreTime'], sent['VpcSecurityGroupIds'], sent['PubliclyAccessible'], sent['MultiAZ']),
                          (T, ['sg-1'], False, False))
