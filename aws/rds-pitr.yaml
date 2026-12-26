@@ -1,0 +1,118 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: RDS for MySQL point-in-time recovery lab, sized for the AWS Free plan. Delete the stack after the experiment.
+
+Parameters:
+  VpcId: { Type: "AWS::EC2::VPC::Id" }
+  SubnetA: { Type: "AWS::EC2::Subnet::Id" }
+  SubnetC: { Type: "AWS::EC2::Subnet::Id" }
+  EngineVersion: { Type: String, AllowedPattern: '8\.4\.\d+' }
+  CodeCommit: { Type: String, AllowedPattern: '[0-9a-f]{40}', Description: Commit of the public lab repository to run. }
+  ClientLifetimeMinutes: { Type: Number, Default: 360, MinValue: 60, MaxValue: 720 }
+  ImageId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+
+Resources:
+  ClientGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: PITR lab client. No inbound; managed through SSM.
+      VpcId: !Ref VpcId
+      Tags: [{ Key: project, Value: rds-pitr-lab }]
+  DatabaseGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: PITR lab database. MySQL from the lab client only.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress: [{ IpProtocol: tcp, FromPort: 3306, ToPort: 3306, SourceSecurityGroupId: !Ref ClientGroup, Description: lab client }]
+      Tags: [{ Key: project, Value: rds-pitr-lab }]
+  SubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupName: rds-pitr-lab
+      DBSubnetGroupDescription: RDS PITR lab
+      SubnetIds: [!Ref SubnetA, !Ref SubnetC]
+  Source:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: pitr-source
+      Engine: mysql
+      EngineVersion: !Ref EngineVersion
+      DBInstanceClass: db.t4g.micro
+      AllocatedStorage: "20"
+      StorageType: gp3
+      StorageEncrypted: true
+      DBName: reward_lab
+      MasterUsername: labadmin
+      ManageMasterUserPassword: true
+      DBSubnetGroupName: !Ref SubnetGroup
+      VPCSecurityGroups: [!Ref DatabaseGroup]
+      MultiAZ: false
+      PubliclyAccessible: false
+      BackupRetentionPeriod: 1
+      DeleteAutomatedBackups: true
+      DeletionProtection: false
+      AutoMinorVersionUpgrade: false
+      Tags: [{ Key: project, Value: rds-pitr-lab }]
+
+  ClientRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: ec2.amazonaws.com }, Action: sts:AssumeRole }]
+      ManagedPolicyArns: [!Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"]
+      Policies:
+        - PolicyName: pitr-lab
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: rds:DescribeDBInstances
+                Resource: "*"
+              - Effect: Allow
+                Action: [rds:RestoreDBInstanceToPointInTime, rds:AddTagsToResource]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:db:pitr-source"
+                  - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:db:pitr-restored-*"
+                  - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:subgrp:rds-pitr-lab"
+                  - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:pg:default.*"
+                  - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:og:default*"
+                  - !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:auto-backup:*"
+              - Effect: Allow
+                Action: rds:DeleteDBInstance
+                Resource: !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:db:pitr-restored-*"
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !GetAtt Source.MasterUserSecret.SecretArn
+  ClientProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: { Roles: [!Ref ClientRole] }
+  Client:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: t4g.micro
+      IamInstanceProfile: !Ref ClientProfile
+      # Shutting down from inside deletes the instance, so the timer below ends its cost.
+      InstanceInitiatedShutdownBehavior: terminate
+      MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1 }
+      NetworkInterfaces: [{ DeviceIndex: "0", SubnetId: !Ref SubnetA, AssociatePublicIpAddress: true, GroupSet: [!Ref ClientGroup] }]
+      BlockDeviceMappings: [{ DeviceName: /dev/xvda, Ebs: { VolumeSize: 8, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true } }]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash -xe
+          shutdown -h +${ClientLifetimeMinutes}
+          dnf install -y git python3.12 python3.12-pip
+          git clone https://github.com/wlsqc123/mysql-ha-failover-lab.git /opt/lab
+          cd /opt/lab && git checkout ${CodeCommit}
+          python3.12 -m venv /opt/venv
+          /opt/venv/bin/pip install -r requirements.txt
+          touch /opt/lab-ready
+      Tags: [{ Key: project, Value: rds-pitr-lab }, { Key: Name, Value: rds-pitr-client }]
+
+Outputs:
+  Endpoint: { Value: !GetAtt Source.Endpoint.Address }
+  ClientId: { Value: !Ref Client }
