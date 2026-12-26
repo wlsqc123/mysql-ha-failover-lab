@@ -15,6 +15,7 @@ import threading
 import time
 from uuid import uuid4
 
+from workload.aws_login import prepare
 from workload.analyze_aurora import summarize, write_report
 from workload.client import connect
 from workload.verify import verify
@@ -241,4 +242,9 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.provider == 'aurora' and not args.cluster_id:
         parser.error('--cluster-id is required for aurora')
-    raise SystemExit(run(LocalProvider() if args.provider == 'local' else AuroraProvider(args.cluster_id, args.region), args))
+    if args.provider == 'local':
+        raise SystemExit(run(LocalProvider(), args))
+    aurora = AuroraProvider(args.cluster_id, args.region)
+    found = aurora.rds.describe_db_clusters(DBClusterIdentifier=args.cluster_id)['DBClusters'][0]
+    prepare(found['MasterUserSecret']['SecretArn'], found['Endpoint'], found['Port'], args.region)
+    raise SystemExit(run(aurora, args))

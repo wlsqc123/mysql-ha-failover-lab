@@ -21,6 +21,7 @@ Primary 1개와 Secondary 2개로 구성했습니다. 한 노드가 중단돼도
 | 검증 | 실제 결과 | 근거 |
 |---|---|---|
 | Primary 강제 종료 5회 (2026-12-26) | 5회 모두 1,600건 성공, 쓰기 재개 중앙값 37.7초 (27.1~39.2초) | [장애 전환](docs/primary-failover.md) |
+| RDS for MySQL 시점 복구 3회 (2026-12-26, AWS) | 3회 모두 지워진 200건 복구, 사고 이후 300건 유지. 사고부터 복구까지 중앙값 12분 30초 (10분 17초~13분 42초) | [RDS 시점 복구](docs/rds-pitr.md) |
 | 종료 노드 복귀 | 약 24.01초 후 ONLINE Secondary로 자동 복귀, 기존 Primary 유지 | [복귀·동기화](docs/node-rejoin.md) |
 | Secondary 강제 종료·복귀 | 1,600건 성공, 클라이언트 오류·재시도 0회, 기존 Primary 유지 | [Secondary 장애](docs/secondary-failure.md) |
 | 보상 지급 중복 방지·원자성 | 신규 지급, 재요청, 입력 불일치, 동시 중복 요청, 롤백 등 실제 DB 테스트 7개 통과 | [트랜잭션 검증](docs/reward-transactions.md) |

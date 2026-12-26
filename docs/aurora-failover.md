@@ -18,14 +18,14 @@ docker compose run --rm workload python -m workload.aurora_failover --provider l
 
 ## Aurora 실행
 
-`LAB_ADMIN_USER`, `MYSQL_ROOT_PASSWORD`(Aurora 관리자 비밀번호), `LAB_APP_PASSWORD`가 필요합니다. `lab_app` 계정은 먼저 만들고, `workload.setup`은 `LAB_DB_HOST`와 `LAB_DB_PORT=3306`을 지정해 실행합니다.
+`aws/lab.yaml`을 배포하면 Aurora MySQL 8.4 클러스터(`db.t4g.medium` 2대)와 클라이언트 EC2가 만들어집니다. 시간당 요금이 나오고 AWS 유료 플랜이 필요합니다. 지정한 시각에 클러스터를 멈추는 예약이 있지만, 요금을 끝내려면 스택을 삭제해야 합니다.
+
+클라이언트 EC2의 `/opt/lab`에서 실행합니다. 관리자 비밀번호는 Secrets Manager에서 읽고, `lab_app` 계정과 스키마도 스크립트가 준비합니다.
 
 ```sh
-docker compose run --rm -e LAB_ADMIN_USER workload python -m workload.aurora_failover --provider aurora --cluster-id aurora-lab
-python -m workload.analyze_aurora results/aurora-failover-*
+AWS_DEFAULT_REGION=ap-northeast-2 /opt/venv/bin/python -m workload.aurora_failover --provider aurora --cluster-id aurora-lab
+/opt/venv/bin/python -m workload.analyze_aurora results/aurora-failover-*
 ```
-
-필요한 IAM 권한은 `rds:DescribeDBClusters`, `rds:DescribeDBInstances`, `rds:DescribeEvents`, `rds:FailoverDBCluster`입니다. EC2의 컨테이너가 역할 자격 증명을 받으려면 인스턴스 메타데이터의 hop limit이 2여야 합니다.
 
 writer가 1대가 아니거나 `available`이 아닌 인스턴스가 있으면 전환하지 않고 종료합니다. 두 번째 명령은 회차별 요약의 중앙값과 범위를 출력하며, 실패한 회차 수도 함께 표시합니다.
 

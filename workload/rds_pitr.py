@@ -8,7 +8,6 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
-import os
 from pathlib import Path
 import secrets
 import time
@@ -16,6 +15,7 @@ from uuid import uuid4
 
 import mysql.connector
 
+from workload.aws_login import prepare
 from workload.client import MAX_BIGINT, connect, grant_reward
 
 TAGS = [{'Key': 'project', 'Value': 'rds-pitr-lab'}]
@@ -130,7 +130,7 @@ class RdsProvider:
             DBSubnetGroupName=source['DBSubnetGroup']['DBSubnetGroupName'],
             VpcSecurityGroupIds=[g['VpcSecurityGroupId'] for g in source['VpcSecurityGroups']],
             DeletionProtection=False, Tags=TAGS)
-        # The copy can answer queries while RDS still takes its first backup, before 'available'.
+        # The copy answers queries before RDS takes its first backup, minutes before 'available'.
         found = self.wait(name, lambda f: f['DBInstanceStatus'] != 'creating' and 'Endpoint' in f, emit)
         return found['Endpoint']['Address'], found['Endpoint']['Port']
 
@@ -257,19 +257,8 @@ def main():
     if args.provider == 'rds':
         import boto3
         client = boto3.client('rds', region_name=args.region)
-        secret = client.describe_db_instances(DBInstanceIdentifier=args.source)['DBInstances'][0]
-        os.environ.setdefault('LAB_DB_HOST', secret['Endpoint']['Address'])
-        os.environ.setdefault('LAB_DB_PORT', str(secret['Endpoint']['Port']))
-        if 'MYSQL_ROOT_PASSWORD' not in os.environ:
-            value = boto3.client('secretsmanager', region_name=args.region).get_secret_value(SecretId=secret['MasterUserSecret']['SecretArn'])
-            login = json.loads(value['SecretString'])
-            os.environ.update(LAB_ADMIN_USER=login['username'], MYSQL_ROOT_PASSWORD=login['password'])
-        os.environ.setdefault('LAB_APP_PASSWORD', secrets.token_urlsafe(24))
-        with connect(admin=True) as conn, conn.cursor() as cursor:
-            cursor.execute("CREATE USER IF NOT EXISTS 'lab_app'@'%'")
-            cursor.execute("ALTER USER 'lab_app'@'%' IDENTIFIED BY %s", (os.environ['LAB_APP_PASSWORD'],))
-        from workload.setup import main as setup
-        setup()
+        source = client.describe_db_instances(DBInstanceIdentifier=args.source)['DBInstances'][0]
+        prepare(source['MasterUserSecret']['SecretArn'], source['Endpoint']['Address'], source['Endpoint']['Port'], args.region)
         provider = RdsProvider(args.source, client)
     else:
         provider = LocalProvider(args.restored_host, args.restored_port)
